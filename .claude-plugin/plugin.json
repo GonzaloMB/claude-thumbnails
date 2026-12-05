@@ -1,0 +1,11 @@
+{
+  "name": "thumbnails",
+  "version": "1.0.0",
+  "description": "A thumbnail of each image you attach, drawn in the conversation right after you send the prompt. It never calls the model, so it spends no credits.",
+  "author": {
+    "name": "GonzaloMB"
+  },
+  "license": "MIT",
+  "repository": "https://github.com/GonzaloMB/claude-thumbnails",
+  "types": "./types/index.d.ts"
+}

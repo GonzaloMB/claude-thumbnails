@@ -1,0 +1,14 @@
+{
+  "name": "claude-thumbnails",
+  "description": "Thumbnails for the images you attach to a prompt.",
+  "owner": {
+    "name": "GonzaloMB"
+  },
+  "plugins": [
+    {
+      "name": "thumbnails",
+      "source": "./",
+      "description": "A thumbnail of each image you attach, drawn in the conversation right after you send the prompt. It never calls the model, so it spends no credits."
+    }
+  ]
+}
