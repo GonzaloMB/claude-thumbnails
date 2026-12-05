@@ -8,7 +8,7 @@
     {
       "name": "thumbnails",
       "source": "./",
-      "description": "A thumbnail of each image you attach, drawn in the conversation right after you send the prompt. It never calls the model, so it spends no credits."
+      "description": "A small card of each image you attach, before and after you send, that shrinks to fit long prompts, with a button that opens the original. It never calls the model, so it spends no credits."
     }
   ]
 }

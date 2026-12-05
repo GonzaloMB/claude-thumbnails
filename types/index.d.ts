@@ -1,16 +1,11 @@
-export type Shot = {
-  id: string
-  name: string
-  type: string
-  bytes?: number
-  picture?: { width: number; height: number }
-}
+export type Tile = { n: number; file: string; png: string }
 
 declare module 'claude-code' {
   interface PluginState {
     thumbnails: {
-      shots: Shaped<Shot[]>
-      pixels: StateFamily<Shaped<string>>
+      previews: Shaped<Tile[]>
+      sent: StateFamily<Shaped<Tile[]>>
+      rows: Shaped<string[]>
     }
   }
 }

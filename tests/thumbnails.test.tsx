@@ -1,229 +1,174 @@
 import { expect, test } from 'claude-code/testing'
-import type { On, PromptMedia } from 'claude-code'
+import type { On } from 'claude-code'
 
+import { CARD, INLINE, SMALL, galleryHeight, largestLook } from '../hooks/layout'
 import { pngSize } from '../hooks/png'
-import { IMAGE_LIMIT_BYTES, KEEP_PIXELS, MAX_PER_PROMPT, MAX_SHOTS, lookAt, retain } from '../hooks/shot'
-import { caption, fit, sizeText } from '../hooks/view'
-import type { Shot } from '../types'
+import { MAX_TILES, TILE_PIXELS, cropCommand, cropSize, imageFile, imageNumbers, resizeCommand, tileFile } from '../hooks/tiles'
 
-const b64 = (bytes: number[]) => btoa(String.fromCharCode(...bytes))
-const u32 = (n: number) => [(n >>> 24) & 0xff, (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff]
-const pngHeader = (width: number, height: number) => [137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, ...u32(width), ...u32(height)]
 const TINY = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
-const JPEG_HEAD = [255, 216, 255, 224, ...Array(30).fill(0)]
-
 const TYPED = { wait: false, origin: { kind: 'composer' } } as const
+const band = (maxRows = 20, { bodyColumns = 95, isWorking = false } = {}) =>
+  ({ plugin: 'thumbnails', component: 'AbovePrompt', requestId: 'above', props: { hasSurvey: false, isWorking, maxRows, bodyColumns } as never }) as const
+const placedRow = (id: string, plugin = 'thumbnails') => ({ plugin: 'thumbnails', component: 'Placed', requestId: id, props: { id, plugin } }) as const
 
-const PLACED = (id: string, plugin = 'thumbnails') => ({ plugin: 'thumbnails', component: 'Placed', requestId: id, props: { id, plugin } }) as const
+type Seen = { ran: string[][]; placed: string[] }
 
-const pngMedia = (width: number, height: number, size = 4000): Extract<PromptMedia, { base64: string }> => ({
-  type: 'image',
-  mediaType: 'image/png',
-  base64: b64(pngHeader(width, height)),
-  size,
-})
-
-const shot = (n: number): Shot => ({ id: `s${n}`, name: `${n}.png`, type: 'image/png' })
-const shots = (from: number, count: number) => Array.from({ length: count }, (_, i) => shot(from + i))
-const plain = (count: number) => Array.from({ length: count }, () => ({ shot: { name: 'p', type: 'image' } }))
-
-test('a PNG header gives the size, anything else gives none', () => {
-  expect(pngSize(b64(pngHeader(640, 480)))).toEqual({ width: 640, height: 480 })
-  expect(pngSize(b64(pngHeader(70_000, 3)))).toEqual({ width: 70_000, height: 3 })
-  expect(pngSize(TINY)).toEqual({ width: 1, height: 1 })
-  expect(pngSize(b64(pngHeader(0, 480)))).toBeUndefined()
-  expect(pngSize(b64(pngHeader(640, 480).slice(0, 18)))).toBeUndefined()
-  expect(pngSize(b64(JPEG_HEAD))).toBeUndefined()
-  expect(pngSize('')).toBeUndefined()
-})
-
-test('a thumbnail fits the box in the picture\'s own shape', () => {
-  expect(fit(640, 480)).toEqual({ cols: 27, rows: 10 })
-  expect(fit(480, 640)).toEqual({ cols: 15, rows: 10 })
-  expect(fit(80, 80)).toEqual({ cols: 10, rows: 5 })
-  expect(fit(1920, 80)).toEqual({ cols: 32, rows: 1 })
-  expect(fit(1, 1)).toEqual({ cols: 1, rows: 1 })
-  expect(fit(3, 2000).cols).toBeGreaterThanOrEqual(1)
-})
-
-test('the caption says what is known and leaves out the rest', () => {
-  expect(caption({ id: 'a', name: 'shot.png', type: 'image/png', bytes: 83_000, picture: { width: 640, height: 480 } })).toBe('shot.png · image/png · 640×480 · 81 KB')
-  expect(caption({ id: 'a', name: 'pasted image', type: 'image' })).toBe('pasted image · image')
-  expect(sizeText(900)).toBe('900 B')
-  expect(sizeText(3 * 1024 * 1024)).toBe('3.0 MB')
-})
-
-test('a small PNG is kept whole, with its size read from the header', () => {
-  const media = pngMedia(640, 480, 83_000)
-  expect(lookAt({ type: 'image', mediaType: 'image/png', filename: 'shot.png', id: 'a1' }, media)).toEqual({
-    shot: { name: 'shot.png', type: 'image/png', bytes: 83_000, picture: { width: 640, height: 480 } },
-    png: media.base64,
-  })
-})
-
-test('a PNG too big, or read in slices, keeps its size and loses its pixels', () => {
-  const big = lookAt({ type: 'image', id: 'a' }, pngMedia(4000, 3000, IMAGE_LIMIT_BYTES + 1))
-  expect(big.shot).toMatchObject({ picture: { width: 4000, height: 3000 }, bytes: IMAGE_LIMIT_BYTES + 1 })
-  expect(big.png).toBeUndefined()
-  const sliced = lookAt({ type: 'image', id: 'b' }, { ...pngMedia(800, 600), next: 4096 })
-  expect(sliced.shot).toMatchObject({ picture: { width: 800, height: 600 } })
-  expect(sliced.png).toBeUndefined()
-  expect(lookAt({ type: 'image', id: 'c' }, pngMedia(800, 600, IMAGE_LIMIT_BYTES)).png).toBeDefined()
-})
-
-test('a JPEG, or an image the engine could not read, gets a caption and no pixels', () => {
-  const jpeg: PromptMedia = { type: 'image', mediaType: 'image/jpeg', base64: b64(JPEG_HEAD), size: 52_000 }
-  expect(lookAt({ type: 'image', filename: 'photo.jpg', id: 'j' }, jpeg)).toEqual({ shot: { name: 'photo.jpg', type: 'image/jpeg', bytes: 52_000 } })
-  expect(lookAt({ type: 'image', mediaType: 'image/png', id: 'u' }, { unreadable: 'too large' })).toEqual({ shot: { name: 'pasted image', type: 'image/png' } })
-  expect(lookAt({ type: 'image', id: 'd' }, { deny: 'settled' })).toEqual({ shot: { name: 'pasted image', type: 'image' } })
-  expect(lookAt({ type: 'image' })).toEqual({ shot: { name: 'pasted image', type: 'image' } })
-})
-
-test('a prompt\'s images get ids of their own and keep their pixels, and nothing falls out yet', () => {
-  const looks = [{ shot: { name: 'a', type: 'image/png' }, png: 'AAAA' }, { shot: { name: 'b', type: 'image/jpeg' } }]
-  const plan = retain([], looks, 1000)
-  expect(plan.added.map(s => s.id)).toEqual(['s1000-0', 's1000-1'])
-  expect(plan.shots).toEqual(plan.added)
-  expect(plan.pixels).toEqual([{ id: 's1000-0', png: 'AAAA' }])
-})
-
-test('the newest few keep their pixels: the ones that slide out are cleared, and only those', () => {
-  const plan = retain(shots(0, 10), plain(MAX_PER_PROMPT), 7)
-  expect(plan.pixels.map(p => p.id)).toEqual(['s6', 's7', 's8', 's9'])
-  expect(plan.pixels.every(p => p.png === '')).toBe(true)
-  expect(retain(shots(0, 4), plain(2), 7).pixels.map(p => p.id)).toEqual(['s0', 's1'])
-  expect(retain(shots(0, 1), plain(3), 7).pixels).toEqual([])
-  expect(KEEP_PIXELS).toBe(MAX_PER_PROMPT)
-})
-
-test('a new picture is stored and an old one let go in the same prompt', () => {
-  const plan = retain(shots(0, 5), [{ shot: { name: 'n', type: 'image/png' }, png: 'BBBB' }], 9)
-  expect(plan.pixels).toEqual([{ id: 's9-0', png: 'BBBB' }, { id: 's1', png: '' }])
-})
-
-test('only the newest captions are kept', () => {
-  const plan = retain(shots(0, MAX_SHOTS + 5), plain(1), 3)
-  expect(plan.shots).toHaveLength(MAX_SHOTS)
-  expect(plan.shots[0]?.id).toBe('s6')
-  expect(plan.shots.at(-1)?.id).toBe('s3-0')
-})
-
-function engine(on: On, surfaces: ('terminal' | 'desktop' | 'vscode' | 'mobile')[] = ['terminal']) {
-  const placed: string[] = []
+function engine(on: On, { surfaces = ['terminal'], drop = false, exitCode = 0 }: { surfaces?: ('terminal' | 'desktop')[]; drop?: boolean; exitCode?: number } = {}): Seen {
+  const seen: Seen = { ran: [], placed: [] }
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
     return <Text>engine</Text>
   })
   on('session.surfaces', () => ({ value: surfaces }))
+  on('session.info', () => ({ value: { scratchpadDir: '/tmp/s/scratchpad' } as never }))
   on('clock.now', () => ({ value: 1_700_000_000_000 }))
-  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('prompt.edit', () => ({ text: '[Image #1] [Image #2]', cursor: 0 }) as never)
+  on('prompt.submit', (_, e) => (drop ? { drop: 'no' } : { text: e.text }))
+  on('fs.read', () => ({ value: { base64: TINY } as never }))
+  on('process.run', (_, e) => {
+    seen.ran.push([...(e as unknown as { argv: string[] }).argv])
+    return { value: { exitCode, stdout: '', stderr: '' } as never }
+  })
   on('ui.place', (_, e) => {
-    placed.push(e.id)
+    seen.placed.push(e.id)
     return { value: { isPlaced: true as const, requestId: `r-${e.id}` } }
   })
-  return placed
+  return seen
 }
 
-test('an image gets a row with its name, right after the prompt', async ($, on) => {
-  const placed = engine(on)
-  await $.prompt.submit({ ...TYPED, text: 'look', attachments: [{ type: 'image', mediaType: 'image/png', filename: 'shot.png' }] })
-  expect(placed).toHaveLength(1)
+const type = ($: { prompt: unknown }) =>
+  ($.prompt as { edit: (e: object) => Promise<unknown> }).edit({ origin: 'user', text: '', cursor: 0, start: 0, end: 0, inputText: 'x' })
 
-  const ui = await $.ui.mount({ ...PLACED(placed[0]!), surface: 'terminal' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('🖼 shot.png · image/png')
+const image = { type: 'image' as const, mediaType: 'image/png' }
+
+test('the image markers are read once each, the latest ones kept', () => {
+  expect(imageNumbers('see [Image #3] and [Image #4], again [Image #3]')).toEqual([3, 4])
+  expect(imageNumbers('[Pasted text #1 +4 lines] no picture')).toEqual([])
+  const many = Array.from({ length: MAX_TILES + 2 }, (_, i) => `[Image #${i + 1}]`).join(' ')
+  expect(imageNumbers(many)).toHaveLength(MAX_TILES)
+  expect(imageNumbers(many)[0]).toBe(3)
+})
+
+test('the picture and its small copy are found from the scratchpad', () => {
+  expect(imageFile('/tmp/c/session/scratchpad/', 12)).toBe('/tmp/c/session/images/12.png')
+  expect(tileFile('/tmp/c/session/scratchpad/', 3)).toBe('/tmp/c/session/scratchpad/thumbnail-3.png')
+})
+
+test('every picture is cut to the same shape, whatever its own', () => {
+  const ratio = TILE_PIXELS.width / TILE_PIXELS.height
+  for (const size of [{ width: 1544, height: 1558 }, { width: 1718, height: 688 }, { width: 400, height: 3000 }, { width: 20, height: 20 }]) {
+    const crop = cropSize(size)
+    expect(crop.width).toBeLessThanOrEqual(size.width)
+    expect(crop.height).toBeLessThanOrEqual(size.height)
+    expect(Math.abs(crop.width / crop.height - ratio)).toBeLessThan(0.12)
+  }
+  expect(cropCommand('a.png', 'b.png', { width: 1718, height: 688 })).toEqual(['/usr/bin/sips', '-c', '688', '1280', 'a.png', '--out', 'b.png'])
+  expect(resizeCommand('b.png')).toEqual(['/usr/bin/sips', '-z', String(TILE_PIXELS.height), '360', 'b.png'])
+})
+
+test('a PNG header gives the size, anything else gives none', () => {
+  expect(pngSize(TINY)).toEqual({ width: 1, height: 1 })
+  expect(pngSize(btoa('not a picture at all, sorry'))).toBeUndefined()
+})
+
+test('the tallest look that fits the band is picked, then none', () => {
+  expect(galleryHeight(CARD, [1, 2], 95)).toBe(6)
+  expect(galleryHeight(CARD, [1, 2, 3, 4, 5, 6], 95)).toBe(6)
+  expect(galleryHeight(CARD, [1, 2, 3, 4, 5, 6], 60)).toBe(13)
+  expect(largestLook([1, 2], 95, 6)).toBe(CARD)
+  expect(largestLook([1, 2], 95, 5)).toBe(SMALL)
+  expect(largestLook([1, 2], 95, 3)).toBe(SMALL)
+  expect(largestLook([1, 2], 95, 2)).toBe(INLINE)
+  expect(largestLook([1, 2], 95, 1)).toBe(INLINE)
+  expect(largestLook([1, 2], 20, 1)).toBeUndefined()
+  expect(largestLook([1, 2], 95, 0)).toBeUndefined()
+})
+
+test('pasted images show as equal cards, each with its own button that opens the original', async ($, on) => {
+  const seen = engine(on)
+  await type($)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect((await ui.find({ type: 'Image' }))?.props).toMatchObject({ columns: CARD.columns, rows: CARD.rows, source: { png: TINY }, alt: ' ' })
+  await ui.press({ key: 'open-2' })
+  expect(seen.ran.at(-1)).toEqual(['/usr/bin/open', '/tmp/s/images/2.png'])
+  await ui.unmount()
+})
+
+test('the pictures shrink as a long draft takes the rows, and the buttons never leave', async ($, on) => {
+  engine(on)
+  await type($)
+  const seenAt = async (target: ReturnType<typeof band>) => {
+    const ui = await $.ui.mount({ ...target, surface: 'terminal' })
+    const picture = (await ui.find({ type: 'Image' }))?.props
+    const button = await ui.find({ key: 'open-2' })
+    await ui.unmount()
+    expect(button).toBeDefined()
+    return picture && `${picture.columns}x${picture.rows}`
+  }
+  expect(await seenAt(band(5))).toBe(`${SMALL.columns}x${SMALL.rows}`)
+  expect(await seenAt(band(1))).toBe(`${INLINE.columns}x${INLINE.rows}`)
+  expect(await seenAt(band(1, { bodyColumns: 20 }))).toBeUndefined()
+  expect(await seenAt(band(6, { isWorking: true }))).toBe(`${SMALL.columns}x${SMALL.rows}`)
+})
+
+test('a picture that cannot be shrunk is left out', async ($, on) => {
+  engine(on, { exitCode: 1 })
+  await type($)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
   expect(await ui.find({ type: 'Image' })).toBeUndefined()
   await ui.unmount()
 })
 
-test('only images get rows, and each of the first few gets its own', async ($, on) => {
-  const placed = engine(on)
-  await $.prompt.submit({ ...TYPED, text: 'hello' })
-  await $.prompt.submit({ ...TYPED, text: 'a file', attachments: [{ type: 'document', filename: 'a.pdf' }] })
-  expect(placed).toEqual([])
+test('a sent prompt gets one row holding all its pictures, and the composer is emptied', async ($, on) => {
+  const seen = engine(on)
+  await type($)
+  await $.prompt.submit({ ...TYPED, text: '[Image #1] [Image #2]', attachments: [image, image] })
+  expect(seen.placed).toHaveLength(1)
 
-  const many = [{ type: 'document' as const }, ...Array.from({ length: MAX_PER_PROMPT + 2 }, () => ({ type: 'image' as const }))]
-  await $.prompt.submit({ ...TYPED, text: 'many', attachments: many })
-  expect(placed).toHaveLength(MAX_PER_PROMPT)
-  expect(new Set(placed).size).toBe(MAX_PER_PROMPT)
+  const row = await $.ui.mount({ ...placedRow(seen.placed[0]!), surface: 'terminal' })
+  await row.press({ key: 'open-1' })
+  expect(seen.ran.at(-1)).toEqual(['/usr/bin/open', '/tmp/s/images/1.png'])
+  expect(await row.find({ type: 'Text', text: /image\/png/ })).toBeUndefined()
+  await row.unmount()
+
+  const above = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await above.find({ type: 'Image' })).toBeUndefined()
+  await above.unmount()
 })
 
-test('a prompt typed while Claude works gets no row', async ($, on) => {
-  const placed = engine(on)
-  await $.prompt.submit({ ...TYPED, text: 'queued', turnId: 't1', attachments: [{ type: 'image' }] })
-  expect(placed).toEqual([])
+test('a marker typed as text beside a real attachment gets no card of its own', async ($, on) => {
+  const seen = engine(on)
+  await $.prompt.submit({ ...TYPED, text: 'as in [Image #1], see [Image #2]', attachments: [image] })
+  const row = await $.ui.mount({ ...placedRow(seen.placed[0]!), surface: 'terminal' })
+  expect(seen.ran.filter(argv => argv.includes('-c'))).toHaveLength(1)
+  expect(seen.ran[0]).toContain('/tmp/s/images/2.png')
+  await row.unmount()
 })
 
-test('a session that draws only in the apps gets no row', async ($, on) => {
-  const placed = engine(on, ['desktop'])
-  await $.prompt.submit({ ...TYPED, text: 'look', attachments: [{ type: 'image' }] })
-  expect(placed).toEqual([])
+test('prompts with no image, queued ones, dropped ones and app-only sessions get no row', async ($, on) => {
+  const seen = engine(on)
+  await $.prompt.submit({ ...TYPED, text: 'hello [Image #1]' })
+  await $.prompt.submit({ ...TYPED, text: '[Image #1]', turnId: 't1', attachments: [image] })
+  expect(seen.placed).toEqual([])
 })
 
 test('a dropped prompt places nothing', async ($, on) => {
-  const placed: string[] = []
-  on('session.surfaces', () => ({ value: ['terminal' as const] }))
-  on('clock.now', () => ({ value: 1_700_000_000_000 }))
-  on('prompt.submit', () => ({ drop: 'no' }))
-  on('ui.place', (_, e) => {
-    placed.push(e.id)
-    return { value: { isPlaced: true as const, requestId: 'r' } }
-  })
-  await $.prompt.submit({ ...TYPED, text: 'x', attachments: [{ type: 'image' }] })
-  expect(placed).toEqual([])
+  const seen = engine(on, { drop: true })
+  await $.prompt.submit({ ...TYPED, text: '[Image #1]', attachments: [image] })
+  expect(seen.placed).toEqual([])
 })
 
-const seed = (on: On, pixels: string) => {
-  const kept: Shot = { id: 's1-0', name: 'shot.png', type: 'image/png', bytes: 83_000, picture: { width: 640, height: 480 } }
-  on('state.get', (_, e, next) => {
-    if (e.key === 'shots') return { value: { value: { shape: 'thumbnails-shots-1', value: [kept] }, version: 1 } }
-    if (e.key === 'pixels' && e.id === 's1-0') return { value: { value: { shape: 'thumbnails-pixels-1', value: pixels }, version: 1 } }
-    return next(e)
-  })
-}
-
-test('a row that is not this mod\'s is left to the engine even when its id matches a shot', async ($, on) => {
-  engine(on)
-  seed(on, TINY)
-  const ours = await $.ui.mount({ ...PLACED('s1-0'), surface: 'terminal' })
-  expect(await ours.find({ type: 'Image' })).toBeDefined()
-  await ours.unmount()
-  const other = await $.ui.mount({ ...PLACED('s1-0', 'other'), surface: 'terminal' })
-  expect((await other.find({ type: 'Text' }))?.text).toBe('engine')
-  await other.unmount()
+test('a session that draws only in the apps gets no row', async ($, on) => {
+  const seen = engine(on, { surfaces: ['desktop'] })
+  await $.prompt.submit({ ...TYPED, text: '[Image #1]', attachments: [image] })
+  expect(seen.placed).toEqual([])
 })
 
-test('a row whose image is gone is left to the engine', async ($, on) => {
+test('a row that is not this mod\'s, or one it no longer holds, is left to the engine', async ($, on) => {
   engine(on)
-  const ui = await $.ui.mount({ ...PLACED('unknown'), surface: 'terminal' })
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
-  await ui.unmount()
-})
-
-test('off the terminal the apps keep their own rows', async ($, on) => {
-  engine(on)
-  seed(on, TINY)
-  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
-    const ui = await $.ui.mount({ ...PLACED('s1-0'), surface })
+  for (const target of [placedRow('x', 'other'), placedRow('gone')]) {
+    const ui = await $.ui.mount({ ...target, surface: 'terminal' })
     expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
     await ui.unmount()
   }
-})
-
-test('a PNG the mod kept is drawn as a thumbnail with its caption beneath', async ($, on) => {
-  engine(on)
-  seed(on, TINY)
-  const ui = await $.ui.mount({ ...PLACED('s1-0'), surface: 'terminal' })
-  const { cols, rows } = fit(640, 480)
-  expect((await ui.find({ type: 'Image' }))?.props).toMatchObject({ columns: cols, rows, source: { png: TINY } })
-  expect((await ui.find({ type: 'Text', text: /shot\.png/ }))?.text).toBe('shot.png · image/png · 640×480 · 81 KB')
-  await ui.unmount()
-})
-
-test('a row whose pixels were let go falls back to its caption', async ($, on) => {
-  engine(on)
-  seed(on, '')
-  const ui = await $.ui.mount({ ...PLACED('s1-0'), surface: 'terminal' })
-  expect(await ui.find({ type: 'Image' })).toBeUndefined()
-  expect((await ui.find({ type: 'Text' }))?.text).toBe('🖼 shot.png · image/png · 640×480 · 81 KB')
-  await ui.unmount()
 })

@@ -1,11 +1,20 @@
 {
   "name": "thumbnails",
-  "version": "1.0.0",
-  "description": "A thumbnail of each image you attach, drawn in the conversation right after you send the prompt. It never calls the model, so it spends no credits.",
+  "version": "1.4.0",
+  "description": "A small card of each image you attach, above the prompt before you send and under your message after, that shrinks to fit long prompts, with a button that opens the original. It never calls the model, so it spends no credits.",
   "author": {
     "name": "GonzaloMB"
   },
   "license": "MIT",
+  "keywords": [
+    "claude-code",
+    "claude-code-mod",
+    "claude-code-plugin",
+    "image-preview",
+    "thumbnails",
+    "terminal",
+    "macos"
+  ],
   "repository": "https://github.com/GonzaloMB/claude-thumbnails",
   "types": "./types/index.d.ts"
 }
