@@ -4,17 +4,16 @@ import type { Elements, EngineInterface, Register, Timer } from 'claude-code'
 import type { Tile } from '../types'
 import { CARD, largestLook, openLabel, tileSize } from './layout'
 import type { Look } from './layout'
-import { pngSize } from './png'
+import { HEADER_BYTES, pngSize } from './png'
 import { cropCommand, imageFile, imageNumbers, resizeCommand, tileFile } from './tiles'
 
 const previews = atom({ plugin: 'thumbnails', key: 'previews' } as const, [], { shape: 'thumbnails-tiles-1' })
-const rows = atom({ plugin: 'thumbnails', key: 'rows' } as const, [], { shape: 'thumbnails-rows-1' })
+const sentIds = atom({ plugin: 'thumbnails', key: 'sentIds' } as const, [], { shape: 'thumbnails-sent-ids-1' })
 const sentRef = { plugin: 'thumbnails', key: 'sent' } as const
 const sentShape = { shape: 'thumbnails-sent-1' }
 
 const NO_TILES: Tile[] = []
 const KEPT_ROWS = 12
-const HEADER_BYTES = 24
 const RETRY_MS = 200
 const MAX_RETRIES = 10
 const COMMAND_TIMEOUT_MS = 5_000
@@ -24,6 +23,7 @@ type Engine = Pick<EngineInterface, 'clock' | 'fs' | 'process' | 'prompt' | 'ses
 let held: Tile[] | undefined
 let retry: Timer | undefined
 let queue: Promise<unknown> = Promise.resolve()
+const failures = new Map<number, number>()
 
 function inTurn<T>(job: () => Promise<T>): Promise<T> {
   const done = queue.then(job)
@@ -36,7 +36,7 @@ async function succeeds($: Engine, argv: string[]): Promise<boolean> {
   return ran?.exitCode === 0
 }
 
-async function look($: Engine, n: number): Promise<Tile | undefined> {
+async function cutTile($: Engine, n: number): Promise<Tile | undefined> {
   const { scratchpadDir } = await $.session.info()
   if (!scratchpadDir) return undefined
   const file = imageFile(scratchpadDir, n)
@@ -53,7 +53,7 @@ async function look($: Engine, n: number): Promise<Tile | undefined> {
 async function tilesFor($: Engine, numbers: number[], known: Tile[]): Promise<Tile[]> {
   const found: Tile[] = []
   for (const n of numbers) {
-    const tile = known.find(t => t.n === n) ?? (await look($, n))
+    const tile = known.find(t => t.n === n) ?? (await cutTile($, n))
     if (tile) found.push(tile)
   }
   return found
@@ -64,26 +64,27 @@ async function hold($: Engine, now: Tile[]) {
   held = now
 }
 
-async function match($: Engine, text: string, tries: number) {
+async function match($: Engine, given: string | undefined) {
   held ??= await read($, previews)
   retry?.cancel()
   retry = undefined
-  const numbers = imageNumbers(text)
-  if (!numbers.length && !held.length) return
-  const now = await tilesFor($, numbers, held)
+  const numbers = imageNumbers(given ?? (await $.prompt.read()).text)
+  for (const n of failures.keys()) if (!numbers.includes(n)) failures.delete(n)
+  const wanted = numbers.filter(n => (failures.get(n) ?? 0) <= MAX_RETRIES)
+  if (!wanted.length && !held.length) return
+  const now = await tilesFor($, wanted, held)
   if (now.map(t => t.n).join() !== held.map(t => t.n).join()) await hold($, now)
-  if (now.length < numbers.length && tries < MAX_RETRIES) retry = $.clock.after(RETRY_MS, () => void resync($, tries + 1))
+  const unread = wanted.filter(n => !now.some(t => t.n === n))
+  if (given === undefined) for (const n of unread) failures.set(n, (failures.get(n) ?? 0) + 1)
+  if (unread.length) retry = $.clock.after(RETRY_MS, () => void refresh($))
 }
 
-const sync = ($: Engine, text: string, tries: number) => inTurn(() => match($, text, tries))
-
-async function resync($: Engine, tries: number) {
-  await sync($, (await $.prompt.read()).text, tries)
-}
+const refresh = ($: Engine, text?: string) => inTurn(() => match($, text))
 
 const clear = ($: Engine) =>
   inTurn(async () => {
     retry?.cancel()
+    failures.clear()
     const before = held ?? (await read($, previews))
     if (before.length) await hold($, [])
     return before
@@ -91,9 +92,9 @@ const clear = ($: Engine) =>
 
 async function keep($: Engine, id: string, tiles: Tile[]) {
   await update($, atom({ ...sentRef, id }, NO_TILES, sentShape), () => tiles)
-  const all = [...(await read($, rows)), id]
+  const all = [...(await read($, sentIds)), id]
   for (const old of all.slice(0, -KEPT_ROWS)) await update($, atom({ ...sentRef, id: old }, NO_TILES, sentShape), () => NO_TILES)
-  await update($, rows, () => all.slice(-KEPT_ROWS))
+  await update($, sentIds, () => all.slice(-KEPT_ROWS))
 }
 
 async function reveal($: Engine, file: string) {
@@ -141,12 +142,12 @@ function gallery($: Engine, { Box, Button, Image }: Elements['terminal'], tiles:
 export const register: Register = on => {
   on('prompt.edit', async ($, e, next) => {
     const box = await next(e)
-    await sync($, box.text, 0)
+    await refresh($, box.text)
     return box
   }).catch(($, e, next) => next(e))
 
   on('prompt.change', async ($, e, next) => {
-    await sync($, e.text, 0)
+    await refresh($, e.text)
     return next(e)
   }).catch(($, e, next) => next(e))
 
@@ -166,6 +167,7 @@ export const register: Register = on => {
   })
 
   on('prompt.submit', async ($, e, next) => {
+    if (e.origin.kind !== 'composer') return next(e)
     const before = await clear($)
     const attached = (e.attachments ?? []).filter(a => a.type === 'image').length
     if (!attached || e.turnId !== undefined) return next(e)

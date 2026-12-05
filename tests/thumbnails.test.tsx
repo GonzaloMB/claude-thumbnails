@@ -1,4 +1,4 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 import type { On } from 'claude-code'
 
 import { CARD, INLINE, SMALL, galleryHeight, largestLook } from '../hooks/layout'
@@ -13,7 +13,9 @@ const placedRow = (id: string, plugin = 'thumbnails') => ({ plugin: 'thumbnails'
 
 type Seen = { ran: string[][]; placed: string[] }
 
-function engine(on: On, { surfaces = ['terminal'], drop = false, exitCode = 0 }: { surfaces?: ('terminal' | 'desktop')[]; drop?: boolean; exitCode?: number } = {}): Seen {
+type World = { surfaces?: ('terminal' | 'desktop')[]; drop?: boolean; exitCode?: number; isStored?: () => boolean; hasOwnClock?: boolean }
+
+function engine(on: On, { surfaces = ['terminal'], drop = false, exitCode = 0, isStored = () => true, hasOwnClock = false }: World = {}): Seen {
   const seen: Seen = { ran: [], placed: [] }
   on('ui.render', ($, e) => {
     const { Text } = $.ui.resolve(e)
@@ -21,10 +23,11 @@ function engine(on: On, { surfaces = ['terminal'], drop = false, exitCode = 0 }:
   })
   on('session.surfaces', () => ({ value: surfaces }))
   on('session.info', () => ({ value: { scratchpadDir: '/tmp/s/scratchpad' } as never }))
-  on('clock.now', () => ({ value: 1_700_000_000_000 }))
+  if (!hasOwnClock) on('clock.now', () => ({ value: 1_700_000_000_000 }))
   on('prompt.edit', () => ({ text: '[Image #1] [Image #2]', cursor: 0 }) as never)
   on('prompt.submit', (_, e) => (drop ? { drop: 'no' } : { text: e.text }))
-  on('fs.read', () => ({ value: { base64: TINY } as never }))
+  on('fs.read', () => ({ value: { base64: isStored() ? TINY : btoa('not written yet') } as never }))
+  on('prompt.read', () => ({ value: { text: '[Image #1] [Image #2]', cursor: 0 } }))
   on('process.run', (_, e) => {
     seen.ran.push([...(e as unknown as { argv: string[] }).argv])
     return { value: { exitCode, stdout: '', stderr: '' } as never }
@@ -136,6 +139,16 @@ test('a sent prompt gets one row holding all its pictures, and the composer is e
   await above.unmount()
 })
 
+test('a prompt the person did not send leaves their cards where they are', async ($, on) => {
+  const seen = engine(on)
+  await type($)
+  await $.prompt.submit({ wait: false, origin: { kind: 'task-notification' }, text: 'a task finished' } as never)
+  const above = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await above.find({ type: 'Image' })).toBeDefined()
+  await above.unmount()
+  expect(seen.placed).toEqual([])
+})
+
 test('a marker typed as text beside a real attachment gets no card of its own', async ($, on) => {
   const seen = engine(on)
   await $.prompt.submit({ ...TYPED, text: 'as in [Image #1], see [Image #2]', attachments: [image] })
@@ -145,7 +158,46 @@ test('a marker typed as text beside a real attachment gets no card of its own', 
   await row.unmount()
 })
 
-test('prompts with no image, queued ones, dropped ones and app-only sessions get no row', async ($, on) => {
+test('a picture that is not stored yet is tried again until it is there', async ($, on) => {
+  const clock = mock.clock(on)
+  const picture = { isStored: false }
+  engine(on, { isStored: () => picture.isStored, hasOwnClock: true })
+  await type($)
+  picture.isStored = true
+  await clock.advance(200)
+  const ui = await $.ui.mount({ ...band(), surface: 'terminal' })
+  expect(await ui.find({ type: 'Image' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('a marker with no picture behind it stops being looked up', async ($, on) => {
+  const clock = mock.clock(on)
+  const reads = { count: 0 }
+  engine(on, { isStored: () => (reads.count++, false), hasOwnClock: true })
+  await type($)
+  await clock.advance(10_000)
+  const settled = reads.count
+  await type($)
+  await clock.advance(10_000)
+  expect(settled).toBeGreaterThan(2)
+  expect(reads.count).toBe(settled)
+})
+
+test('only the latest sent prompts keep their pictures', async ($, on) => {
+  const clock = mock.clock(on)
+  const seen = engine(on, { hasOwnClock: true })
+  for (let i = 0; i < 13; i += 1) {
+    await $.prompt.submit({ ...TYPED, text: '[Image #1]', attachments: [image] })
+    await clock.advance(1)
+  }
+  for (const [id, isKept] of [[seen.placed[0]!, false], [seen.placed.at(-1)!, true]] as const) {
+    const row = await $.ui.mount({ ...placedRow(id), surface: 'terminal' })
+    expect((await row.find({ type: 'Image' })) !== undefined).toBe(isKept)
+    await row.unmount()
+  }
+})
+
+test('prompts with no image and queued ones get no row', async ($, on) => {
   const seen = engine(on)
   await $.prompt.submit({ ...TYPED, text: 'hello [Image #1]' })
   await $.prompt.submit({ ...TYPED, text: '[Image #1]', turnId: 't1', attachments: [image] })

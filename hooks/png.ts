@@ -1,5 +1,6 @@
 const SIGNATURE = '\x89PNG\r\n\x1a\n'
-const HEADER_CHARS = 32
+export const HEADER_BYTES = 24
+const HEADER_CHARS = (HEADER_BYTES / 3) * 4
 
 export function pngSize(base64: string): { width: number; height: number } | undefined {
   const header = atob(base64.slice(0, HEADER_CHARS))

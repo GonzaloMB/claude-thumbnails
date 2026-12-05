@@ -5,7 +5,7 @@ declare module 'claude-code' {
     thumbnails: {
       previews: Shaped<Tile[]>
       sent: StateFamily<Shaped<Tile[]>>
-      rows: Shaped<string[]>
+      sentIds: Shaped<string[]>
     }
   }
 }
